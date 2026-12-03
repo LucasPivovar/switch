@@ -6,7 +6,7 @@ const nintendoProxy = {
   '/api/nintendo': {
     target: 'https://searching.nintendo-europe.com',
     changeOrigin: true,
-    rewrite: (path: string) => path.replace(/^\/api\/nintendo/, ''),
+    rewrite: (path: string) => path.replace(/^\/api\/nintendo/, '/pt/select'),
   },
 };
 

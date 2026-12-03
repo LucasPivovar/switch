@@ -299,7 +299,7 @@ export async function fetchNintendoCatalog(
     wt: 'json',
   });
 
-  const response = await fetch(`/api/nintendo/pt/select?${searchParams.toString()}`, { signal });
+  const response = await fetch(`/api/nintendo?${searchParams.toString()}`, { signal });
   if (!response.ok) {
     throw new Error(`Nintendo API error: ${response.status}`);
   }
