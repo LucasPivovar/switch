@@ -95,7 +95,8 @@ export function App() {
 
   // Live Nintendo Catalog state
   const [apiGames, setApiGames] = useState<SwitchGame[]>([]);
-  const [totalFound, setTotalFound] = useState<number>(20475);
+  const [totalFound, setTotalFound] = useState<number>(2115);
+  const [nextOffset, setNextOffset] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -106,6 +107,7 @@ export function App() {
   const [modelFilter, setModelFilter] = useState<SwitchModelFilter>('all');
   const [selectedGenre, setSelectedGenre] = useState<GameGenre | 'Todos'>('Todos');
   const [exclusivityFilter, setExclusivityFilter] = useState<'all' | 'nintendo' | 'thirdparty'>('all');
+  const [includeFullEshop, setIncludeFullEshop] = useState<boolean>(false);
   const [personalFilter, setPersonalFilter] = useState<PersonalFilter>('all');
   const [sortBy, setSortBy] = useState<SortOption>('popular');
 
@@ -139,6 +141,7 @@ export function App() {
         genre: selectedGenre,
         model: modelFilter,
         exclusivity: exclusivityFilter,
+        includeFullEshop,
         sort: sortBy,
         start: 0,
         rows: PAGE_SIZE,
@@ -148,6 +151,7 @@ export function App() {
       .then((res) => {
         setApiGames(res.games);
         setTotalFound(res.totalFound);
+        setNextOffset(PAGE_SIZE);
         setCachedGames((prev) => {
           const next = { ...prev };
           res.games.forEach((g) => {
@@ -182,10 +186,18 @@ export function App() {
       });
 
     return () => controller.abort();
-  }, [debouncedQuery, selectedGenre, modelFilter, exclusivityFilter, sortBy, personalFilter]);
+  }, [
+    debouncedQuery,
+    selectedGenre,
+    modelFilter,
+    exclusivityFilter,
+    includeFullEshop,
+    sortBy,
+    personalFilter,
+  ]);
 
   const handleLoadMore = async () => {
-    if (isLoadingMore || apiGames.length >= totalFound) return;
+    if (isLoadingMore || nextOffset >= totalFound) return;
     setIsLoadingMore(true);
     try {
       const res = await fetchNintendoCatalog({
@@ -193,10 +205,12 @@ export function App() {
         genre: selectedGenre,
         model: modelFilter,
         exclusivity: exclusivityFilter,
+        includeFullEshop,
         sort: sortBy,
-        start: apiGames.length,
+        start: nextOffset,
         rows: PAGE_SIZE,
       });
+      setNextOffset((prev) => prev + PAGE_SIZE);
       setApiGames((prev) => {
         const seen = new Set(prev.map((g) => g.id));
         const fresh = res.games.filter((g) => !seen.has(g.id));
@@ -298,12 +312,10 @@ export function App() {
       return true;
     });
 
+    // Keep exact appended order so "Carregar mais jogos" never reorganizes existing cards!
     const merged = [...matchingCustom, ...apiGames];
     if (sortBy === 'my-rating') {
       return [...merged].sort((a, b) => (entries[b.id]?.rating ?? 0) - (entries[a.id]?.rating ?? 0));
-    }
-    if (sortBy === 'rating') {
-      return [...merged].sort((a, b) => b.baseRating - a.baseRating);
     }
     return merged;
   }, [
@@ -444,6 +456,7 @@ export function App() {
     selectedGenre !== 'Todos' ||
     modelFilter !== 'all' ||
     exclusivityFilter !== 'all' ||
+    includeFullEshop ||
     personalFilter !== 'all';
 
   const clearFilters = () => {
@@ -451,6 +464,7 @@ export function App() {
     setSelectedGenre('Todos');
     setModelFilter('all');
     setExclusivityFilter('all');
+    setIncludeFullEshop(false);
     setPersonalFilter('all');
   };
 
@@ -532,7 +546,7 @@ export function App() {
                   setSearchQuery(e.target.value);
                   if (activeTab !== 'catalog') setActiveTab('catalog');
                 }}
-                placeholder="Buscar entre 20.000+ jogos..."
+                placeholder="Buscar jogo (ex: Zelda, Hollow Knight)..."
                 className="w-full rounded-[10px] border border-white/[0.09] bg-[#121215] py-1.5 pl-9 pr-8 text-[#f4f4f5] placeholder-[#71717a] transition-colors focus:border-white/25"
               />
               {searchQuery ? (
@@ -736,6 +750,16 @@ export function App() {
                     </span>{' '}
                     {totalFound === 1 ? 'jogo' : 'jogos'}
                   </span>
+
+                  <select
+                    aria-label="Qualidade do catálogo"
+                    value={includeFullEshop ? 'full' : 'curated'}
+                    onChange={(e) => setIncludeFullEshop(e.target.value === 'full')}
+                    className="rounded-[9px] border border-white/[0.09] bg-[#121215] px-2.5 py-1.5 text-xs text-[#d4d4d8]"
+                  >
+                    <option value="curated">Jogos principais (sem shovelware)</option>
+                    <option value="full">Toda a eShop (inclui digitais menores)</option>
+                  </select>
 
                   <select
                     aria-label="Filtrar por publicadora"
@@ -964,8 +988,8 @@ export function App() {
                   })}
                 </section>
 
-                {/* Load More Pagination across all 20,475+ games */}
-                {personalFilter === 'all' && apiGames.length < totalFound && (
+                {/* Load More Pagination — strictly appends below */}
+                {personalFilter === 'all' && nextOffset < totalFound && (
                   <div className="flex flex-col items-center gap-2 pt-6">
                     <button
                       type="button"
@@ -982,7 +1006,7 @@ export function App() {
                         <>
                           Carregar mais jogos{' '}
                           <span className="font-mono-tabular text-[#a1a1aa]">
-                            ({apiGames.length.toLocaleString('pt-BR')} de{' '}
+                            ({displayedGames.length.toLocaleString('pt-BR')} de{' '}
                             {totalFound.toLocaleString('pt-BR')})
                           </span>
                         </>

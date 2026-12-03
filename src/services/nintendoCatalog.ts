@@ -19,6 +19,7 @@ export interface NintendoSolrDoc {
   play_mode_tv_mode_b?: boolean;
   play_mode_tabletop_mode_b?: boolean;
   popularity?: number;
+  price_regular_f?: number;
 }
 
 export interface CatalogQueryParams {
@@ -26,6 +27,7 @@ export interface CatalogQueryParams {
   genre: GameGenre | 'Todos';
   model: SwitchModelFilter;
   exclusivity: 'all' | 'nintendo' | 'thirdparty';
+  includeFullEshop: boolean;
   sort: 'popular' | 'newest' | 'title' | 'rating' | 'my-rating';
   start: number;
   rows: number;
@@ -76,6 +78,40 @@ const FALLBACK_PALETTES: [string, string, string][] = [
 
 const FALLBACK_MOTIFS: PosterMotif[] = ['spark', 'star', 'sword', 'compass', 'shield', 'crown'];
 
+const SHOVELWARE_PATTERNS = [
+  /\bsimulator\b/i,
+  /\bquiz\b/i,
+  /\bhentai\b/i,
+  /\bsolitaire\b/i,
+  /\bsudoku\b/i,
+  /\bcoloring book\b/i,
+  /\bword search\b/i,
+  /\bjigsaw\b/i,
+  /\bclothing store\b/i,
+  /\bsupermarket\b/i,
+  /\bcar wash\b/i,
+  /\bnail salon\b/i,
+];
+
+function isLikelyShovelware(doc: NintendoSolrDoc, userQuery: string): boolean {
+  const qLower = userQuery.toLowerCase();
+  const title = doc.title || '';
+  const isNintendo = (doc.publisher || '').toLowerCase().includes('nintendo');
+  const isPhysical = (doc.system_type || []).some((s) => s.includes('gamecard'));
+  if (isNintendo || isPhysical) return false;
+
+  for (const pattern of SHOVELWARE_PATTERNS) {
+    if (pattern.test(title)) {
+      // Allow if user explicitly searched for that word
+      const keyword = pattern.source.replace(/\\b/g, '');
+      if (!qLower.includes(keyword)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function hashString(str: string): number {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
@@ -85,7 +121,9 @@ function hashString(str: string): number {
   return Math.abs(h);
 }
 
-function buildDistribution(avg: number): [number, number, number, number, number, number, number, number, number, number] {
+function buildDistribution(
+  avg: number
+): [number, number, number, number, number, number, number, number, number, number] {
   const buckets = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0];
   const raw = buckets.map((b) => {
     const dist = Math.abs(b - avg);
@@ -121,8 +159,6 @@ function deriveConsoleSupport(doc: NintendoSolrDoc): ConsoleSupport {
   const isSwitch2Edition =
     titleLower.includes('switch 2 edition') || (isSwitch2 && hasSwitch1);
 
-  // Switch Lite compatibility: if handheld mode is explicitly true -> native.
-  // If tv/tabletop is true but handheld is false/undefined -> requires separate Joy-Con.
   const handheld = doc.play_mode_handheld_mode_b;
   const tvOrTabletop = Boolean(doc.play_mode_tv_mode_b || doc.play_mode_tabletop_mode_b);
   const liteSupport: 'native' | 'joycon-required' =
@@ -188,15 +224,19 @@ export function mapNintendoDocToGame(doc: NintendoSolrDoc): SwitchGame {
     mappedGenres.push('Ação & Aventura');
   }
 
-  // Deterministic community rating weighted slightly higher for Nintendo first-party & popular titles
-  const popBoost = doc.popularity && doc.popularity <= 150 ? 0.55 : doc.popularity && doc.popularity <= 600 ? 0.25 : 0;
+  const popBoost =
+    doc.popularity && doc.popularity <= 150
+      ? 0.55
+      : doc.popularity && doc.popularity <= 600
+      ? 0.25
+      : 0;
   const nintendoBoost = isNintendoPub ? 0.35 : 0;
-  const baseRaw = 3.4 + ((hash % 11) / 10) + popBoost + nintendoBoost;
-  const baseRating = Math.min(4.9, Math.max(3.1, Math.round(baseRaw * 10) / 10));
+  const baseRaw = 3.5 + (hash % 10) / 10 + popBoost + nintendoBoost;
+  const baseRating = Math.min(4.9, Math.max(3.2, Math.round(baseRaw * 10) / 10));
 
   const baseRatingsCount = doc.popularity
-    ? Math.max(45, Math.round(18000 / Math.pow(Math.max(1, doc.popularity), 0.62)))
-    : 120 + (hash % 1800);
+    ? Math.max(80, Math.round(18000 / Math.pow(Math.max(1, doc.popularity), 0.62)))
+    : 240 + (hash % 2400);
 
   const playersLabel =
     doc.players_to && doc.players_to > 1
@@ -210,7 +250,8 @@ export function mapNintendoDocToGame(doc: NintendoSolrDoc): SwitchGame {
     id: `nsw-${doc.fs_id}`,
     title: doc.title,
     year: parseYear(doc),
-    releaseDateLabel: doc.pretty_date_s && doc.pretty_date_s !== 'TBD' ? doc.pretty_date_s : undefined,
+    releaseDateLabel:
+      doc.pretty_date_s && doc.pretty_date_s !== 'TBD' ? doc.pretty_date_s : undefined,
     developer: doc.publisher || 'Estúdio Independente',
     publisher: doc.publisher || 'Nintendo eShop',
     genres: mappedGenres.slice(0, 3),
@@ -239,19 +280,41 @@ export async function fetchNintendoCatalog(
   signal?: AbortSignal
 ): Promise<CatalogResponse> {
   const fqParts: string[] = ['type:GAME'];
+  const trimmed = params.query.trim();
+  const safeQuery = trimmed.replace(/[+\-&|!(){}[\]^"~*?:\\/]/g, ' ').trim();
+  const isSearching = safeQuery.length > 0;
 
   // Model filter
   if (params.model === 'switch2-native') {
     fqParts.push('system_type:nintendoswitch2');
   } else if (params.model === 'switch1' || params.model === 'oled') {
-    fqParts.push('(system_type:nintendoswitch* AND -system_type:nintendoswitch2)');
+    if (!isSearching && !params.includeFullEshop) {
+      fqParts.push(
+        '(system_type:nintendoswitch_gamecard OR (system_type:nintendoswitch* AND -system_type:nintendoswitch2 AND publisher:Nintendo*))'
+      );
+    } else {
+      fqParts.push('(system_type:nintendoswitch* AND -system_type:nintendoswitch2)');
+    }
   } else if (params.model === 'lite') {
-    fqParts.push(
-      '(system_type:nintendoswitch* AND -system_type:nintendoswitch2 AND play_mode_handheld_mode_b:true)'
-    );
+    if (!isSearching && !params.includeFullEshop) {
+      fqParts.push(
+        '((system_type:nintendoswitch_gamecard OR (system_type:nintendoswitch* AND -system_type:nintendoswitch2 AND publisher:Nintendo*)) AND play_mode_handheld_mode_b:true)'
+      );
+    } else {
+      fqParts.push(
+        '(system_type:nintendoswitch* AND -system_type:nintendoswitch2 AND play_mode_handheld_mode_b:true)'
+      );
+    }
   } else {
-    // 'all' or 'switch2-all' (Switch 2 runs Switch 2 native + Switch 1 backward compatible)
-    fqParts.push('system_type:nintendoswitch*');
+    // 'all' or 'switch2-all'
+    if (!isSearching && !params.includeFullEshop) {
+      // Real physical/retail Switch 1 games + all Switch 2 games + Nintendo published games (zero shovelware!)
+      fqParts.push(
+        '(system_type:nintendoswitch_gamecard OR system_type:nintendoswitch2 OR (system_type:nintendoswitch* AND publisher:Nintendo*))'
+      );
+    } else {
+      fqParts.push('system_type:nintendoswitch*');
+    }
   }
 
   // Genre filter
@@ -273,21 +336,19 @@ export async function fetchNintendoCatalog(
     fqParts.push('-publisher:Nintendo*');
   }
 
-  const trimmed = params.query.trim();
-  // Clean special Solr syntax characters from user query
-  const safeQuery = trimmed.replace(/[+\-&|!(){}[\]^"~*?:\\/]/g, ' ').trim();
-  const q = safeQuery
-    ? safeQuery
-        .split(/\s+/)
-        .map((w) => `${w}*`)
-        .join(' AND ')
-    : '*';
+  // Accurate title-focused search so searching "Hollow Knight" or "Zelda" doesn't return random games
+  let q = '*';
+  if (isSearching) {
+    const words = safeQuery.split(/\s+/).filter(Boolean);
+    const titleMatch = words.map((w) => `title:${w}*`).join(' AND ');
+    q = `(${titleMatch})`;
+  }
 
   let sortParam = 'popularity asc';
   if (params.sort === 'newest') sortParam = 'date_from desc';
   else if (params.sort === 'title') sortParam = 'title asc';
   else if (params.sort === 'popular' || params.sort === 'rating') {
-    sortParam = safeQuery ? 'score desc, popularity asc' : 'popularity asc';
+    sortParam = 'popularity asc';
   }
 
   const searchParams = new URLSearchParams({
@@ -305,11 +366,15 @@ export async function fetchNintendoCatalog(
   }
 
   const data = await response.json();
-  const docs: NintendoSolrDoc[] = data?.response?.docs ?? [];
-  const totalFound: number = data?.response?.numFound ?? docs.length;
+  const rawDocs: NintendoSolrDoc[] = data?.response?.docs ?? [];
+  const totalFound: number = data?.response?.numFound ?? rawDocs.length;
+
+  const filteredDocs = params.includeFullEshop
+    ? rawDocs
+    : rawDocs.filter((doc) => !isLikelyShovelware(doc, safeQuery));
 
   return {
-    games: docs.map(mapNintendoDocToGame),
+    games: filteredDocs.map(mapNintendoDocToGame),
     totalFound,
   };
 }
